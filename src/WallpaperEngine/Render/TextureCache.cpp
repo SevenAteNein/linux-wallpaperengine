@@ -96,3 +96,10 @@ std::shared_ptr<const TextureProvider> TextureCache::resolve (const std::string&
 void TextureCache::store (const std::string& name, std::shared_ptr<const TextureProvider> texture) {
     this->m_textureCache.insert_or_assign (name, texture);
 }
+
+void TextureCache::release (const std::string& name) {
+    if (const auto it = this->m_textureCache.find (name);
+	it != this->m_textureCache.end () && it->second.use_count () == 1) {
+	this->m_textureCache.erase (it);
+    }
+}

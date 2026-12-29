@@ -58,6 +58,8 @@ const Drivers::VideoDriver& RenderContext::getDriver () const { return this->m_d
 
 const Drivers::Output::Output& RenderContext::getOutput () const { return this->m_driver.getOutput (); }
 
+void RenderContext::releaseTexture (const std::string& name) const { this->m_textureCache->release (name); }
+
 std::shared_ptr<const TextureProvider> RenderContext::resolveTexture (const std::string& name) const {
     return this->m_textureCache->resolve (name);
 }

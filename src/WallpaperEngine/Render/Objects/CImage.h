@@ -34,6 +34,11 @@ public:
 
     [[nodiscard]] const Image& getImage () const;
     [[nodiscard]] glm::vec2 getSize () const;
+    /**
+     * @param point A point of the scene, 0,0 is the bottom left corner
+     * @return If the point is inside of the image, rotation is not taken into account
+     */
+    [[nodiscard]] bool containsPoint (const glm::vec2& point) const;
 
     [[nodiscard]] GLuint getSceneSpacePosition () const;
     [[nodiscard]] GLuint getCopySpacePosition () const;
@@ -113,6 +118,7 @@ private:
 
     glm::mat4 m_modelMatrix = {};
     glm::mat4 m_viewProjectionMatrix = {};
+    glm::mat4 m_sceneViewProjectionMatrix = glm::mat4 (1.0f);
 
     std::shared_ptr<const CFBO> m_mainFBO = nullptr;
     std::shared_ptr<const CFBO> m_subFBO = nullptr;

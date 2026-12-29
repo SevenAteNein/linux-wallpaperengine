@@ -389,6 +389,11 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     this->m_modelViewProjectionCopyInverse = glm::inverse (this->m_modelViewProjectionCopy);
     this->m_modelMatrix = glm::ortho<float> (0.0, size.x, 0.0, size.y);
     this->m_viewProjectionMatrix = glm::mat4 (1.0);
+    // scenes have 0,0 at the bottom left with y pointing up, here it's the center with y pointing down
+    this->m_sceneViewProjectionMatrix = this->getScene ().getCamera ().getProjection ()
+	* this->getScene ().getCamera ().getLookAt ()
+	* glm::translate (glm::mat4 (1.0f), glm::vec3 (scene_width / -2.0f, scene_height / 2.0f, 0.0f))
+	* glm::scale (glm::mat4 (1.0f), glm::vec3 (1.0f, -1.0f, 1.0f));
 
     // ensure the input texture is marked as used
     // this makes video playback start if it's not already
@@ -827,6 +832,11 @@ void CImage::setupPasses () {
 	    drawTo = this->getScene ().getFBO ();
 	    projection = &this->m_modelViewProjectionScreen;
 	    inverseProjection = &this->m_modelViewProjectionScreenInverse;
+
+	    // shaders that place the vertices by themselves do it in the scene's coordinates
+	    if (glGetUniformLocation (pass->getProgramID (), "g_ModelMatrix") == -1) {
+		pass->setViewProjectionMatrix (&this->m_sceneViewProjectionMatrix);
+	    }
 	}
 
 	pass->setDestination (drawTo);
@@ -852,7 +862,8 @@ void CImage::setupPasses () {
 }
 
 bool CImage::shouldRenderFinalPass (bool isLastPass) const {
-    if (!isLastPass || !this->getImage ().visible->value->getBool ()) {
+    // visibility is checked in render, it can change at any point
+    if (!isLastPass) {
 	return false;
     }
 
@@ -947,6 +958,15 @@ void CImage::render () {
 #if !NDEBUG
     glPopDebugGroup ();
 #endif /* DEBUG */
+}
+
+bool CImage::containsPoint (const glm::vec2& point) const {
+    // m_pos has the origin in the center of the scene and y pointing down
+    const float x = point.x - static_cast<float> (this->getScene ().getWidth ()) / 2.0f;
+    const float y = static_cast<float> (this->getScene ().getHeight ()) / 2.0f - point.y;
+
+    return x >= std::min (this->m_pos.x, this->m_pos.z) && x <= std::max (this->m_pos.x, this->m_pos.z)
+	&& y >= std::min (this->m_pos.y, this->m_pos.w) && y <= std::max (this->m_pos.y, this->m_pos.w);
 }
 
 const float& CImage::getBrightness () const { return this->m_image.brightness->value->getFloat (); }

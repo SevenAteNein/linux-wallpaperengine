@@ -41,6 +41,13 @@ public:
      */
     void store (const std::string& name, std::shared_ptr<const TextureProvider> texture);
 
+    /**
+     * Frees the given texture if nothing else is using it
+     *
+     * @param name
+     */
+    void release (const std::string& name);
+
 private:
     /** The previous album thumbnail texture */
     std::shared_ptr<const AlbumTexture> m_previousThumbnail = nullptr;
