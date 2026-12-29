@@ -1,6 +1,7 @@
 #include <SDL.h>
 
 #include <algorithm>
+#include <ranges>
 
 #include "CSound.h"
 
@@ -20,10 +21,27 @@ CSound::CSound (Wallpapers::CScene& scene, const Sound& sound) :
 CSound::~CSound () { this->stop (); }
 
 void CSound::play () {
+    if (this->isPaused ()) {
+	for (const auto& stream : this->m_audioStreams | std::views::values) {
+	    stream->setPaused (false);
+	}
+
+	return;
+    }
+
     this->stop ();
 
     if (this->getContext ().getApp ().getContext ().settings.audio.enabled) {
 	this->load ();
+    }
+}
+
+void CSound::pause () {
+    for (const auto& stream : this->m_audioStreams | std::views::values) {
+	// there's nothing to resume in these
+	if (!stream->isFinished ()) {
+	    stream->setPaused (true);
+	}
     }
 }
 
@@ -53,8 +71,12 @@ void CSound::load () {
 
 bool CSound::isPlaying () const {
     return std::ranges::any_of (this->m_audioStreams, [] (const auto& stream) {
-	return !stream.second->isFinished ();
+	return !stream.second->isFinished () && !stream.second->isPaused ();
     });
+}
+
+bool CSound::isPaused () const {
+    return std::ranges::any_of (this->m_audioStreams, [] (const auto& stream) { return stream.second->isPaused (); });
 }
 
 void CSound::render () {

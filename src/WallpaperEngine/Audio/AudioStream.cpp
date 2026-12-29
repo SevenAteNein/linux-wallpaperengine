@@ -456,6 +456,10 @@ void AudioStream::setVolume (const float volume) { this->m_volume = std::clamp (
 
 float AudioStream::getVolume () const { return this->m_volume; }
 
+void AudioStream::setPaused (const bool paused) { this->m_paused = paused; }
+
+bool AudioStream::isPaused () const { return this->m_paused; }
+
 void AudioStream::setFinished () { this->m_finished = true; }
 
 bool AudioStream::isFinished () const { return this->m_finished && this->isQueueEmpty (); }

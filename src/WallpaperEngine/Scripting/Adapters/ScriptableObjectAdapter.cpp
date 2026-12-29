@@ -334,7 +334,30 @@ JSValue scriptableobject_get_effect (JSContext* ctx, JSValueConst this_val, int 
     return result;
 }
 
-enum SoundMethod { Sound_Play = 0, Sound_Stop = 1, Sound_IsPlaying = 2 };
+JSValue scriptableobject_get_children (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    const auto* container = get_container (this_val);
+    JSValue result = JS_NewArray (ctx);
+
+    if (container == nullptr) {
+	return result;
+    }
+
+    uint32_t index = 0;
+
+    for (auto* object : container->adapter.getEngine ().getScene ().getObjectsByRenderOrder ()) {
+	if (object->getObject ().parent != container->id) {
+	    continue;
+	}
+
+	if (auto* child = dynamic_cast<ScriptableObject*> (object); child != nullptr) {
+	    JS_SetPropertyUint32 (ctx, result, index++, container->adapter.instantiate (*child));
+	}
+    }
+
+    return result;
+}
+
+enum SoundMethod { Sound_Play = 0, Sound_Stop = 1, Sound_IsPlaying = 2, Sound_Pause = 3 };
 
 JSValue scriptableobject_sound_call (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
     const auto* container = get_container (this_val);
@@ -354,7 +377,17 @@ JSValue scriptableobject_sound_call (JSContext* ctx, JSValueConst this_val, int 
     }
 
     try {
-	magic == Sound_Play ? sound->play () : sound->stop ();
+	switch (magic) {
+	    case Sound_Play:
+		sound->play ();
+		break;
+	    case Sound_Pause:
+		sound->pause ();
+		break;
+	    default:
+		sound->stop ();
+		break;
+	}
     } catch (const std::exception& e) {
 	sLog.error ("Cannot play sound ", sound->getObject ().name, ": ", e.what ());
     }
@@ -383,10 +416,17 @@ ScriptableObjectAdapter::ScriptableObjectAdapter (ScriptEngine& engine, std::str
 	ctx, prototype, "getTextureAnimation",
 	JS_NewCFunction (ctx, scriptableobject_get_texture_animation, "getTextureAnimation", 0)
     );
+    JS_SetPropertyStr (
+	ctx, prototype, "getChildren", JS_NewCFunction (ctx, scriptableobject_get_children, "getChildren", 0)
+    );
     JS_SetPropertyStr (ctx, prototype, "getEffect", JS_NewCFunction (ctx, scriptableobject_get_effect, "getEffect", 1));
     JS_SetPropertyStr (
 	ctx, prototype, "play",
 	JS_NewCFunctionMagic (ctx, scriptableobject_sound_call, "play", 0, JS_CFUNC_generic_magic, Sound_Play)
+    );
+    JS_SetPropertyStr (
+	ctx, prototype, "pause",
+	JS_NewCFunctionMagic (ctx, scriptableobject_sound_call, "pause", 0, JS_CFUNC_generic_magic, Sound_Pause)
     );
     JS_SetPropertyStr (
 	ctx, prototype, "stop",

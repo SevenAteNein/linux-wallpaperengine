@@ -20,11 +20,14 @@ public:
 
     void render () override;
 
-    /** Starts playing the sound from the beginning */
+    /** Resumes the sound if it was paused, starts playing it from the beginning otherwise */
     void play ();
+    /** Pauses the sound, keeping its position */
+    void pause ();
     /** Stops the sound, freeing everything used for playback */
     void stop ();
     [[nodiscard]] bool isPlaying () const;
+    [[nodiscard]] bool isPaused () const;
 
 protected:
     void load ();

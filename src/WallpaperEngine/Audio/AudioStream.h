@@ -90,6 +90,11 @@ public:
     void setVolume (float volume);
     [[nodiscard]] float getVolume () const;
     /**
+     * @param paused Paused streams keep their position and are not mixed in
+     */
+    void setPaused (bool paused);
+    [[nodiscard]] bool isPaused () const;
+    /**
      * Called by the read thread when there is nothing else to read
      */
     void setFinished ();
@@ -179,6 +184,8 @@ private:
     std::atomic<bool> m_initialized = false;
     /** Nothing else to read from the file */
     std::atomic<bool> m_finished = false;
+    /** Playback on hold? */
+    std::atomic<bool> m_paused = false;
     /** Volume of this stream */
     std::atomic<float> m_volume = 1.0f;
     /** Bytes left to decode in the current packet */
