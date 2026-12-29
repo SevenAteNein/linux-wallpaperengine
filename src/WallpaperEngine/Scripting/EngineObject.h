@@ -46,6 +46,8 @@ protected:
     };
 
     void updateAudioBuffers ();
+    /** @return What scripts see as engine.userProperties */
+    JSValue createUserProperties ();
 
     std::vector<AudioBuffers> m_audioBuffers;
     uint32_t m_nextTimeoutId = 0;

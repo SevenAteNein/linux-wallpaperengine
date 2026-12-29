@@ -1,6 +1,8 @@
 #include "EngineObject.h"
 #include "ScriptEngine.h"
 #include "WallpaperEngine/Audio/AudioContext.h"
+#include "WallpaperEngine/Data/Model/Project.h"
+#include "WallpaperEngine/Data/Model/Property.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
 
@@ -150,6 +152,25 @@ JSValue engine_register_audio_buffers (JSContext* ctx, JSValueConst this_val, in
     return it->second.registerAudioBuffers (resolution);
 }
 
+JSValue engine_get_user_property (
+    JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic, JSValueConst* func_data
+) {
+    const auto it = engineInstances.find (magic);
+    const char* name = JS_ToCString (ctx, func_data[0]);
+
+    if (it == engineInstances.end () || name == nullptr) {
+	JS_FreeCString (ctx, name);
+	return JS_UNDEFINED;
+    }
+
+    const auto& properties = it->second.getScene ().getScene ().project.properties;
+    const auto property = properties.find (name);
+
+    JS_FreeCString (ctx, name);
+
+    return property == properties.end () ? JS_UNDEFINED : it->second.getEngine ().dynamicToJs (*property->second, true);
+}
+
 EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& scene) :
     m_scene (scene), m_engine (engine), m_instanceId (++EngineInstanceId), m_classId (0) {
     this->m_definition = { .class_name = "IEngine" };
@@ -219,6 +240,10 @@ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& sc
 	    this->m_engine.getContext (), engine_register_audio_buffers, "registerAudioBuffers", 1,
 	    JS_CFUNC_generic_magic, this->m_instanceId
 	),
+	JS_PROP_ENUMERABLE
+    );
+    JS_DefinePropertyValueStr (
+	this->m_engine.getContext (), this->m_instance, "userProperties", this->createUserProperties (),
 	JS_PROP_ENUMERABLE
     );
     // TODO: ADD THE REST OF THE DEFINITION!
@@ -338,6 +363,32 @@ void EngineObject::tick () {
 
     run (this->m_intervals, false);
     run (this->m_timeouts, true);
+}
+
+JSValue EngineObject::createUserProperties () {
+    JSContext* ctx = this->m_engine.getContext ();
+    JSValue result = JS_NewObject (ctx);
+
+    // getters keep the values up to date, and without setters scripts cannot change them
+    for (const auto& [name, property] : this->m_scene.getScene ().project.properties) {
+	if (property == nullptr || property->getType () == DynamicValue::Null) {
+	    continue;
+	}
+
+	JSValue data[] = { JS_NewString (ctx, name.c_str ()) };
+	JSAtom atom = JS_NewAtom (ctx, name.c_str ());
+
+	JS_DefinePropertyGetSet (
+	    ctx, result, atom,
+	    JS_NewCFunctionData (ctx, engine_get_user_property, 0, static_cast<int> (this->m_instanceId), 1, data),
+	    JS_UNDEFINED, JS_PROP_ENUMERABLE
+	);
+
+	JS_FreeAtom (ctx, atom);
+	JS_FreeValue (ctx, data[0]);
+    }
+
+    return result;
 }
 
 JSValue EngineObject::registerAudioBuffers (int resolution) {

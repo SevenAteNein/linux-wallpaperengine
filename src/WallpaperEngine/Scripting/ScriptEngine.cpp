@@ -396,7 +396,9 @@ ScriptLayerHandle ScriptEngine::createLayerScript (
 	// (media events, audio buffer, user input); we provide just enough for
 	// the common built-in text scripts to run without ReferenceError.
 	// `frametime` is the per-frame delta in seconds (what InsertFPS reads).
+	// Everything else, like `userProperties`, comes from the global one.
 	<< "  var engine = {\n"
+	<< "    __proto__: globalThis.engine,\n"
 	<< "    get frametime() { var c = globalThis.__sceneCtx; return c ? c.dt : 0; },\n"
 	<< "    get time()      { var c = globalThis.__sceneCtx; return c ? c.time : 0; },\n"
 	<< "  };\n"
