@@ -1,18 +1,33 @@
 #include <SDL.h>
 
+#include <algorithm>
+
 #include "CSound.h"
 
 #include "WallpaperEngine/FileSystem/Container.h"
 
 using namespace WallpaperEngine::Render::Objects;
 
-CSound::CSound (Wallpapers::CScene& scene, const Sound& sound) : CObject (scene, sound), m_sound (sound) {
+CSound::CSound (Wallpapers::CScene& scene, const Sound& sound) :
+    CObject (scene, sound), ScriptableObject (scene, sound), m_sound (sound) {
+    this->registerProperty ("volume", *sound.volume->value);
+
+    if (!sound.startsilent) {
+	this->play ();
+    }
+}
+
+CSound::~CSound () { this->stop (); }
+
+void CSound::play () {
+    this->stop ();
+
     if (this->getContext ().getApp ().getContext ().settings.audio.enabled) {
 	this->load ();
     }
 }
 
-CSound::~CSound () {
+void CSound::stop () {
     // free all the sound buffers and streams
     for (const auto& stream : this->m_audioStreams) {
 	this->getScene ().getAudioContext ().removeStream (stream.first);
@@ -29,9 +44,21 @@ void CSound::load () {
 
 	stream->setRepeat (this->m_sound.playbackmode.has_value () && this->m_sound.playbackmode == "loop");
 
+	stream->setVolume (this->m_sound.volume->value->getFloat ());
+
 	// add the stream to the context so it can be played
 	this->m_audioStreams.insert_or_assign (this->getScene ().getAudioContext ().addStream (stream), stream);
     }
 }
 
-void CSound::render () { }
+bool CSound::isPlaying () const {
+    return std::ranges::any_of (this->m_audioStreams, [] (const auto& stream) {
+	return !stream.second->isFinished ();
+    });
+}
+
+void CSound::render () {
+    for (const auto& stream : this->m_audioStreams) {
+	stream.second->setVolume (this->m_sound.volume->value->getFloat ());
+    }
+}

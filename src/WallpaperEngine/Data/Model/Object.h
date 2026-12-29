@@ -137,6 +137,10 @@ struct SoundData {
     // TODO: WRITE AN ENUM FOR THIS
     std::optional<std::string> playbackmode;
     std::vector<std::string> sounds;
+    /** Volume from 0 to 1 */
+    UserSettingUniquePtr volume;
+    /** Do not play until a script asks for it */
+    bool startsilent;
 };
 
 class Sound : public Object, public SoundData {
