@@ -36,6 +36,11 @@ static void handlePointerEnter (
 	viewport->pointer->images[0]->hotspot_y
     );
     wl_surface_commit (viewport->cursorSurface);
+
+    // there might not be any motion before the first click
+    viewport->mousePos
+	= { wl_fixed_to_double (surface_x) * viewport->scale,
+	    (static_cast<double> (viewport->size.y) - wl_fixed_to_double (surface_y)) * viewport->scale };
 }
 
 static void
