@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <string>
 
 extern "C" {
@@ -50,9 +51,9 @@ public:
      *
      * WARNING: BLOCKS UNTIL SOME DATA IS READ FROM IT
      *
-     * @return
+     * @return false once the stream ended and nothing is left to play
      */
-    void dequeuePacket ();
+    bool dequeuePacket ();
 
     /**
      * @return The audio context in use for this audio stream
@@ -83,6 +84,19 @@ public:
      * @return If the stream is to be repeated at the end or not
      */
     [[nodiscard]] bool isRepeat () const;
+    /**
+     * @param volume Volume of this stream alone, from 0 to 1
+     */
+    void setVolume (float volume);
+    [[nodiscard]] float getVolume () const;
+    /**
+     * Called by the read thread when there is nothing else to read
+     */
+    void setFinished ();
+    /**
+     * @return If everything in the stream was played already
+     */
+    [[nodiscard]] bool isFinished () const;
     /**
      * Stops decoding and playback of the stream
      */
@@ -162,7 +176,13 @@ private:
     /** The audio context this stream will be played under */
     AudioContext& m_audioContext;
     /** If this stream was properly initialized or not */
-    bool m_initialized = false;
+    std::atomic<bool> m_initialized = false;
+    /** Nothing else to read from the file */
+    std::atomic<bool> m_finished = false;
+    /** Volume of this stream */
+    std::atomic<float> m_volume = 1.0f;
+    /** Bytes left to decode in the current packet */
+    int m_decodePacketSize = 0;
     /** Repeat enabled? */
     bool m_repeat = false;
     /** The codec context that contains the original audio format information */

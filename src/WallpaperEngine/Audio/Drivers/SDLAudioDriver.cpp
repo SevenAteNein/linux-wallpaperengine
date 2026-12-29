@@ -60,7 +60,10 @@ void audio_callback (void* userdata, uint8_t* streamData, int length) {
 	    // mix the audio
 	    SDL_MixAudioFormat (
 		streamDataPointer, &buffer->audio_buf[buffer->audio_buf_index], driver->getSpec ().format, len1,
-		driver->getApplicationContext ().state.audio.volume
+		static_cast<int> (
+		    static_cast<float> (driver->getApplicationContext ().state.audio.volume)
+		    * buffer->stream->getVolume ()
+		)
 	    );
 
 	    streamLength -= len1;
@@ -135,7 +138,18 @@ int SDLAudioDriver::addStream (AudioStream* stream) {
 
     return newStreamId;
 }
-void SDLAudioDriver::removeStream (int streamId) { this->m_streams.erase (streamId); }
+
+void SDLAudioDriver::removeStream (int streamId) {
+    // the audio callback holds this lock while it uses the streams
+    SDL_LockMutex (this->m_streamListMutex);
+
+    if (const auto it = this->m_streams.find (streamId); it != this->m_streams.end ()) {
+	delete it->second;
+	this->m_streams.erase (it);
+    }
+
+    SDL_UnlockMutex (this->m_streamListMutex);
+}
 
 const std::map<int, SDLAudioBuffer*>& SDLAudioDriver::getStreams () { return this->m_streams; }
 
