@@ -13,6 +13,7 @@ public:
 
     const Render::Wallpapers::CScene& getScene () const { return m_scene; }
     JSValue getInstance () const { return m_instance; }
+    Render::Wallpapers::CScene& getMutableScene () const { return m_scene; }
     ScriptEngine& getEngine () const { return m_engine; }
 
 private:

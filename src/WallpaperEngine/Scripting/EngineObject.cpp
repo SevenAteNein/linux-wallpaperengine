@@ -1,6 +1,8 @@
 #include "EngineObject.h"
 #include "ScriptEngine.h"
+#include "WallpaperEngine/Audio/AudioContext.h"
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/Render/Wallpapers/CScene.h"
 
 #include <ranges>
 
@@ -34,19 +36,15 @@ JSValue engine_get_daytime (JSContext* ctx, JSValueConst this_val, int argc, JSV
 JSValue engine_stop_interval (
     JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic, JSValueConst* func_data
 ) {
-    if (argc != 1) {
-	return JS_EXCEPTION;
-    }
-
     const auto it = engineInstances.find (magic);
 
     if (it == engineInstances.end ()) {
-	return JS_EXCEPTION;
+	return JS_UNDEFINED;
     }
 
     int id = 0;
 
-    JS_ToInt32 (ctx, &id, argv[0]);
+    JS_ToInt32 (ctx, &id, func_data[0]);
 
     it->second.clearInterval (id);
 
@@ -56,19 +54,15 @@ JSValue engine_stop_interval (
 JSValue engine_stop_timeout (
     JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic, JSValueConst* func_data
 ) {
-    if (argc != 1) {
-	return JS_EXCEPTION;
-    }
-
     const auto it = engineInstances.find (magic);
 
     if (it == engineInstances.end ()) {
-	return JS_EXCEPTION;
+	return JS_UNDEFINED;
     }
 
     int id = 0;
 
-    JS_ToInt32 (ctx, &id, argv[0]);
+    JS_ToInt32 (ctx, &id, func_data[0]);
 
     it->second.clearTimeout (id);
 
@@ -102,7 +96,7 @@ JSValue engine_set_interval (JSContext* ctx, JSValueConst this_val, int argc, JS
 
     JSValue args[] = { JS_NewInt32 (ctx, id) };
 
-    return JS_NewCFunctionData (ctx, engine_stop_interval, 2, magic, 1, args);
+    return JS_NewCFunctionData (ctx, engine_stop_interval, 0, magic, 1, args);
 }
 
 JSValue engine_set_timeout (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
@@ -132,7 +126,28 @@ JSValue engine_set_timeout (JSContext* ctx, JSValueConst this_val, int argc, JSV
 
     JSValue args[] = { JS_NewInt32 (ctx, id) };
 
-    return JS_NewCFunctionData (ctx, engine_stop_timeout, 2, magic, 1, args);
+    return JS_NewCFunctionData (ctx, engine_stop_timeout, 0, magic, 1, args);
+}
+
+JSValue engine_register_asset (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    // assets are loaded when a layer uses them, the path is all that's needed to identify them
+    return argc < 1 ? JS_UNDEFINED : JS_DupValue (ctx, argv[0]);
+}
+
+JSValue engine_register_audio_buffers (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
+    const auto it = engineInstances.find (magic);
+
+    if (it == engineInstances.end ()) {
+	return JS_UNDEFINED;
+    }
+
+    int resolution = 64;
+
+    if (argc > 0) {
+	JS_ToInt32 (ctx, &resolution, argv[0]);
+    }
+
+    return it->second.registerAudioBuffers (resolution);
 }
 
 EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& scene) :
@@ -176,14 +191,16 @@ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& sc
     JS_DefinePropertyValueStr (
 	this->m_engine.getContext (), this->m_instance, "setInterval",
 	JS_NewCFunctionMagic (
-	    this->m_engine.getContext (), engine_set_interval, "setInterval", 2, JS_CFUNC_generic, this->m_instanceId
+	    this->m_engine.getContext (), engine_set_interval, "setInterval", 2, JS_CFUNC_generic_magic,
+	    this->m_instanceId
 	),
 	JS_PROP_ENUMERABLE
     );
     JS_DefinePropertyValueStr (
 	this->m_engine.getContext (), this->m_instance, "setTimeout",
 	JS_NewCFunctionMagic (
-	    this->m_engine.getContext (), engine_set_timeout, "setTimeout", 2, JS_CFUNC_generic, this->m_instanceId
+	    this->m_engine.getContext (), engine_set_timeout, "setTimeout", 2, JS_CFUNC_generic_magic,
+	    this->m_instanceId
 	),
 	JS_PROP_ENUMERABLE
     );
@@ -192,7 +209,21 @@ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& sc
 	JS_NewCFunction (this->m_engine.getContext (), engine_open_user_shortcut, "openUserShortcut", 0),
 	JS_PROP_ENUMERABLE
     );
+    JS_DefinePropertyValueStr (
+	this->m_engine.getContext (), this->m_instance, "registerAsset",
+	JS_NewCFunction (this->m_engine.getContext (), engine_register_asset, "registerAsset", 1), JS_PROP_ENUMERABLE
+    );
+    JS_DefinePropertyValueStr (
+	this->m_engine.getContext (), this->m_instance, "registerAudioBuffers",
+	JS_NewCFunctionMagic (
+	    this->m_engine.getContext (), engine_register_audio_buffers, "registerAudioBuffers", 1,
+	    JS_CFUNC_generic_magic, this->m_instanceId
+	),
+	JS_PROP_ENUMERABLE
+    );
     // TODO: ADD THE REST OF THE DEFINITION!
+
+    engineInstances.emplace (this->m_instanceId, *this);
 }
 
 EngineObject::~EngineObject () {
@@ -202,6 +233,12 @@ EngineObject::~EngineObject () {
     }
     for (const auto& [id, interval] : this->m_intervals) {
 	JS_FreeValue (this->m_engine.getContext (), interval.callback);
+    }
+
+    for (const auto& buffers : this->m_audioBuffers) {
+	JS_FreeValue (this->m_engine.getContext (), buffers.left);
+	JS_FreeValue (this->m_engine.getContext (), buffers.right);
+	JS_FreeValue (this->m_engine.getContext (), buffers.average);
     }
 
     engineInstances.erase (this->m_instanceId);
@@ -214,7 +251,7 @@ EngineObject::~EngineObject () {
 uint32_t EngineObject::reserveNextTimeoutId (JSValue function, uint64_t duration) {
     const auto id = ++this->m_nextTimeoutId;
 
-    this->m_timeouts[id] = Timeout { .callback = function,
+    this->m_timeouts[id] = Timeout { .callback = JS_DupValue (this->m_engine.getContext (), function),
 				     .duration = std::chrono::milliseconds (duration),
 				     .next = std::chrono::steady_clock::now () + std::chrono::milliseconds (duration) };
 
@@ -225,7 +262,7 @@ uint32_t EngineObject::reserveNextIntervalId (JSValue function, uint64_t duratio
     const auto id = ++this->m_nextIntervalId;
 
     this->m_intervals[id]
-	= Timeout { .callback = function,
+	= Timeout { .callback = JS_DupValue (this->m_engine.getContext (), function),
 		    .duration = std::chrono::milliseconds (duration),
 		    .next = std::chrono::steady_clock::now () + std::chrono::milliseconds (duration) };
 
@@ -258,34 +295,91 @@ void EngineObject::clearTimeout (uint32_t id) {
 
 void EngineObject::tick () {
     const auto now = std::chrono::steady_clock::now ();
+    JSContext* ctx = this->m_engine.getContext ();
 
-    // check any interval and run them if needed
-    for (auto& timeout : this->m_intervals | std::views::values) {
-	if (timeout.next > now) {
-	    continue;
+    this->updateAudioBuffers ();
+
+    const auto run = [&] (std::map<uint32_t, Timeout>& timers, bool once) {
+	std::vector<uint32_t> pending;
+
+	for (const auto& [id, timer] : timers) {
+	    if (timer.next <= now) {
+		pending.push_back (id);
+	    }
 	}
 
-	timeout.next = now + timeout.duration;
+	for (const auto id : pending) {
+	    // callbacks can add and remove timers
+	    const auto it = timers.find (id);
 
-	JS_Call (this->m_engine.getContext (), timeout.callback, JS_NULL, 0, nullptr);
-    }
+	    if (it == timers.end ()) {
+		continue;
+	    }
 
-    std::vector<uint32_t> removeTimeouts;
+	    JSValue callback = JS_DupValue (ctx, it->second.callback);
 
-    // check any timeout and run them if needed
-    for (auto& [id, timeout] : this->m_timeouts) {
-	if (timeout.next > now) {
-	    continue;
+	    if (once) {
+		JS_FreeValue (ctx, it->second.callback);
+		timers.erase (it);
+	    } else {
+		it->second.next = now + it->second.duration;
+	    }
+
+	    JSValue result = JS_Call (ctx, callback, JS_NULL, 0, nullptr);
+
+	    if (JS_IsException (result)) {
+		this->m_engine.logException ("timer");
+	    }
+
+	    JS_FreeValue (ctx, result);
+	    JS_FreeValue (ctx, callback);
 	}
+    };
 
-	JS_Call (this->m_engine.getContext (), timeout.callback, JS_NULL, 0, nullptr);
+    run (this->m_intervals, false);
+    run (this->m_timeouts, true);
+}
 
-	JS_FreeValue (this->m_engine.getContext (), timeout.callback);
+JSValue EngineObject::registerAudioBuffers (int resolution) {
+    JSContext* ctx = this->m_engine.getContext ();
 
-	removeTimeouts.push_back (id);
+    // same resolutions the shaders have
+    resolution = resolution <= 16 ? 16 : resolution <= 32 ? 32 : 64;
+
+    AudioBuffers buffers {
+	.resolution = resolution, .left = JS_NewArray (ctx), .right = JS_NewArray (ctx), .average = JS_NewArray (ctx)
+    };
+
+    this->m_audioBuffers.push_back (buffers);
+    this->updateAudioBuffers ();
+
+    JSValue result = JS_NewObject (ctx);
+
+    JS_SetPropertyStr (ctx, result, "left", JS_DupValue (ctx, buffers.left));
+    JS_SetPropertyStr (ctx, result, "right", JS_DupValue (ctx, buffers.right));
+    JS_SetPropertyStr (ctx, result, "average", JS_DupValue (ctx, buffers.average));
+
+    return result;
+}
+
+void EngineObject::updateAudioBuffers () {
+    if (this->m_audioBuffers.empty ()) {
+	return;
     }
 
-    for (auto id : removeTimeouts) {
-	this->m_timeouts.erase (id);
+    JSContext* ctx = this->m_engine.getContext ();
+    const auto& recorder = this->m_scene.getAudioContext ().getRecorder ();
+
+    for (const auto& buffers : this->m_audioBuffers) {
+	const float* source = buffers.resolution == 16 ? recorder.audio16
+	    : buffers.resolution == 32                 ? recorder.audio32
+						       : recorder.audio64;
+
+	// the recorder mixes both channels together
+	for (int i = 0; i < buffers.resolution; i++) {
+	    JS_SetPropertyUint32 (ctx, buffers.left, i, JS_NewFloat64 (ctx, source[i]));
+	    JS_SetPropertyUint32 (ctx, buffers.right, i, JS_NewFloat64 (ctx, source[i]));
+	    JS_SetPropertyUint32 (ctx, buffers.average, i, JS_NewFloat64 (ctx, source[i]));
+	}
     }
 }

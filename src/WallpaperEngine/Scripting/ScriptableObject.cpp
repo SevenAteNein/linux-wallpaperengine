@@ -1,6 +1,9 @@
 #include "ScriptableObject.h"
 
 #include "ScriptEngine.h"
+#include "WallpaperEngine/Data/Model/DynamicValue.h"
+#include "WallpaperEngine/Data/Model/Object.h"
+#include "WallpaperEngine/Data/Model/UserSetting.h"
 #include "WallpaperEngine/Data/Utils/ScopeGuard.h"
 
 #include <ranges>
@@ -9,6 +12,23 @@ using namespace WallpaperEngine::Render;
 using namespace WallpaperEngine::Scripting;
 
 ScriptableObject::ScriptableObject (Wallpapers::CScene& scene, const Object& object) : CObject (scene, object) {
+    // some objects read their own copy of the common values, make them follow what scripts change
+    if (object.is<Image> ()) {
+	const auto* image = object.as<Image> ();
+	image->scale->value->connect (object.groupScale->value.get ());
+	image->angles->value->connect (object.groupAngles->value.get ());
+	image->visible->value->connect (object.groupVisible->value.get ());
+    } else if (object.is<Text> ()) {
+	const auto* text = object.as<Text> ();
+	text->scale->value->connect (object.groupScale->value.get ());
+	text->visible->value->connect (object.groupVisible->value.get ());
+    } else if (object.is<Particle> ()) {
+	const auto* particle = object.as<Particle> ();
+	particle->scale->value->connect (object.groupScale->value.get ());
+	particle->angles->value->connect (object.groupAngles->value.get ());
+	particle->visible->value->connect (object.groupVisible->value.get ());
+    }
+
     // register common dynamic values
     this->registerProperty ("origin", *object.origin->value);
     this->registerProperty ("scale", *object.groupScale->value);

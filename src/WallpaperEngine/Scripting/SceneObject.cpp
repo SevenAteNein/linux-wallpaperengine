@@ -1,8 +1,12 @@
 #include "SceneObject.h"
 
+#include <cmath>
+#include <sstream>
+
 #include "Adapters/ScriptableObjectAdapter.h"
 #include "ScriptEngine.h"
 #include "ScriptableObject.h"
+#include "WallpaperEngine/Data/JSON.h"
 #include "WallpaperEngine/Data/Utils/ScopeGuard.h"
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
 
@@ -184,7 +188,199 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
 	}
     }
 
-    return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+// finds the id of a layer from its name or the layer itself
+static int resolve_layer_id (JSContext* ctx, const SceneObject& container, JSValueConst layer) {
+    if (!JS_IsString (layer)) {
+	return container.getEngine ().getAdapters ().object->getObjectId (ctx, layer);
+    }
+
+    const char* name = JS_ToCString (ctx, layer);
+
+    if (name == nullptr) {
+	return -1;
+    }
+
+    ScopeGuard guard ([=] { JS_FreeCString (ctx, name); });
+
+    for (const auto* object : container.getScene ().getObjectsByRenderOrder ()) {
+	if (object->getObject ().name == name) {
+	    return object->getId ();
+	}
+    }
+
+    return -1;
+}
+
+JSValue get_layer_index (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    if (argc < 1) {
+	return JS_NewInt32 (ctx, -1);
+    }
+
+    const auto* container = get_opaque (this_val);
+    const int id = resolve_layer_id (ctx, *container, argv[0]);
+
+    return JS_NewInt32 (ctx, id == -1 ? -1 : container->getScene ().getLayerIndex (id));
+}
+
+JSValue enumerate_layers (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    const auto* container = get_opaque (this_val);
+    JSValue result = JS_NewArray (ctx);
+    uint32_t index = 0;
+
+    for (auto* object : container->getScene ().getObjectsByRenderOrder ()) {
+	if (object->is<ScriptableObject> ()) {
+	    JS_SetPropertyUint32 (
+		ctx, result, index++,
+		container->getEngine ().getAdapters ().object->instantiate (*object->as<ScriptableObject> ())
+	    );
+	}
+    }
+
+    return result;
+}
+
+// layer definitions in scene files write vectors as "x y z"
+static WallpaperEngine::Data::JSON::JSON layer_config_to_json (JSContext* ctx, JSValueConst value) {
+    using WallpaperEngine::Data::JSON::JSON;
+
+    if (JS_IsBool (value)) {
+	return static_cast<bool> (JS_ToBool (ctx, value));
+    }
+
+    if (JS_IsNumber (value)) {
+	double number = 0.0;
+	JS_ToFloat64 (ctx, &number, value);
+
+	if (number == std::floor (number) && std::abs (number) < 1e9) {
+	    return static_cast<int64_t> (number);
+	}
+
+	return number;
+    }
+
+    if (JS_IsString (value)) {
+	const char* text = JS_ToCString (ctx, value);
+	JSON result = std::string (text == nullptr ? "" : text);
+	JS_FreeCString (ctx, text);
+
+	return result;
+    }
+
+    if (JS_IsArray (value)) {
+	JSON result = JSON::array ();
+	JSValue length = JS_GetPropertyStr (ctx, value, "length");
+	uint32_t count = 0;
+
+	JS_ToUint32 (ctx, &count, length);
+	JS_FreeValue (ctx, length);
+
+	for (uint32_t i = 0; i < count; i++) {
+	    JSValue entry = JS_GetPropertyUint32 (ctx, value, i);
+	    result.push_back (layer_config_to_json (ctx, entry));
+	    JS_FreeValue (ctx, entry);
+	}
+
+	return result;
+    }
+
+    if (!JS_IsObject (value) || JS_IsFunction (ctx, value)) {
+	return nullptr;
+    }
+
+    std::ostringstream vector;
+    int components = 0;
+    vector.precision (9);
+
+    for (const char* name : { "x", "y", "z", "w" }) {
+	JSValue component = JS_GetPropertyStr (ctx, value, name);
+	double number = 0.0;
+
+	if (JS_IsNumber (component)) {
+	    JS_ToFloat64 (ctx, &number, component);
+	    vector << (components++ > 0 ? " " : "") << number;
+	}
+
+	JS_FreeValue (ctx, component);
+    }
+
+    if (components >= 2) {
+	return vector.str ();
+    }
+
+    JSON result = JSON::object ();
+    JSPropertyEnum* properties = nullptr;
+    uint32_t count = 0;
+
+    if (JS_GetOwnPropertyNames (ctx, &properties, &count, value, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) {
+	return result;
+    }
+
+    for (uint32_t i = 0; i < count; i++) {
+	const char* name = JS_AtomToCString (ctx, properties[i].atom);
+	JSValue entry = JS_GetProperty (ctx, value, properties[i].atom);
+
+	if (name != nullptr && !JS_IsUndefined (entry)) {
+	    result[name] = layer_config_to_json (ctx, entry);
+	}
+
+	JS_FreeValue (ctx, entry);
+	JS_FreeCString (ctx, name);
+    }
+
+    JS_FreePropertyEnum (ctx, properties, count);
+
+    return result;
+}
+
+JSValue create_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    if (argc < 1) {
+	return JS_UNDEFINED;
+    }
+
+    const auto* container = get_opaque (this_val);
+    int index = -1;
+
+    if (argc > 1 && JS_IsNumber (argv[1])) {
+	JS_ToInt32 (ctx, &index, argv[1]);
+    }
+
+    try {
+	auto config = layer_config_to_json (ctx, argv[0]);
+
+	// a path to a model is enough too
+	if (config.is_string ()) {
+	    config = { { "image", config } };
+	}
+
+	if (!config.is_object ()) {
+	    return JS_UNDEFINED;
+	}
+
+	auto* object = container->getMutableScene ().createLayer (std::move (config), index);
+
+	if (object == nullptr || !object->is<ScriptableObject> ()) {
+	    return JS_UNDEFINED;
+	}
+
+	return container->getEngine ().getAdapters ().object->instantiate (*object->as<ScriptableObject> ());
+    } catch (const std::exception& e) {
+	sLog.error ("Cannot create layer from script: ", e.what ());
+	return JS_UNDEFINED;
+    }
+}
+
+JSValue destroy_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    if (argc < 1) {
+	return JS_NewBool (ctx, false);
+    }
+
+    const auto* container = get_opaque (this_val);
+    const int id = resolve_layer_id (ctx, *container, argv[0]);
+
+    return JS_NewBool (ctx, id != -1 && container->getMutableScene ().destroyLayer (id));
 }
 
 JSValue scene_set_value (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) { return JS_EXCEPTION; }
@@ -303,6 +499,22 @@ SceneObject::SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
     JS_DefinePropertyValueStr (
 	this->m_engine.getContext (), this->m_instance, "getLayer",
 	JS_NewCFunction (this->m_engine.getContext (), get_layer, "getLayer", 1), JS_PROP_ENUMERABLE
+    );
+    JS_DefinePropertyValueStr (
+	this->m_engine.getContext (), this->m_instance, "getLayerIndex",
+	JS_NewCFunction (this->m_engine.getContext (), get_layer_index, "getLayerIndex", 1), JS_PROP_ENUMERABLE
+    );
+    JS_DefinePropertyValueStr (
+	this->m_engine.getContext (), this->m_instance, "enumerateLayers",
+	JS_NewCFunction (this->m_engine.getContext (), enumerate_layers, "enumerateLayers", 0), JS_PROP_ENUMERABLE
+    );
+    JS_DefinePropertyValueStr (
+	this->m_engine.getContext (), this->m_instance, "createLayer",
+	JS_NewCFunction (this->m_engine.getContext (), create_layer, "createLayer", 2), JS_PROP_ENUMERABLE
+    );
+    JS_DefinePropertyValueStr (
+	this->m_engine.getContext (), this->m_instance, "destroyLayer",
+	JS_NewCFunction (this->m_engine.getContext (), destroy_layer, "destroyLayer", 1), JS_PROP_ENUMERABLE
     );
     // TODO: ADD REST OF THE METHODS
 }

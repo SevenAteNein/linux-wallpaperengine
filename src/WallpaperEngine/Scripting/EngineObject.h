@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <map>
+#include <vector>
 
 namespace WallpaperEngine::Render::Wallpapers {
 class CScene;
@@ -23,6 +24,11 @@ public:
     void clearTimeout (uint32_t id);
     void clearInterval (uint32_t id);
 
+    /**
+     * @return An object with the left, right and average spectrums, kept up to date on every tick
+     */
+    JSValue registerAudioBuffers (int resolution);
+
     void tick ();
 
 protected:
@@ -32,6 +38,16 @@ protected:
 	std::chrono::steady_clock::time_point next;
     };
 
+    struct AudioBuffers {
+	int resolution;
+	JSValue left;
+	JSValue right;
+	JSValue average;
+    };
+
+    void updateAudioBuffers ();
+
+    std::vector<AudioBuffers> m_audioBuffers;
     uint32_t m_nextTimeoutId = 0;
     uint32_t m_nextIntervalId = 0;
     std::map<uint32_t, Timeout> m_intervals;

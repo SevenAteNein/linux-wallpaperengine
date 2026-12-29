@@ -45,6 +45,30 @@ public:
     [[nodiscard]] const std::vector<CObject*>& getObjectsByRenderOrder () const;
     [[nodiscard]] const CObject* getObject (int id) const;
 
+    /**
+     * @return The mouse position in the scene, 0,0 is the bottom left corner
+     */
+    [[nodiscard]] glm::vec2 getMouseScenePosition () const;
+    [[nodiscard]] bool isMouseLeftDown () const;
+
+    /**
+     * Creates a new layer while the scene is running
+     *
+     * @param config The layer, as it'd be written in the scene's file
+     * @param index Position in the render order, -1 to place it over everything else
+     *
+     * @return The new object or nullptr if it couldn't be created
+     */
+    CObject* createLayer (JSON config, int index);
+    /**
+     * Removes a layer created by createLayer
+     */
+    bool destroyLayer (int id);
+    /**
+     * @return The position of the layer in the render order or -1 if it's not there
+     */
+    [[nodiscard]] int getLayerIndex (int id) const;
+
 protected:
     void renderFrame (const glm::ivec4& viewport) override;
     void updateMouse (const glm::ivec4& viewport);
@@ -55,6 +79,7 @@ private:
     Render::CObject* createObject (const Object& object);
     Render::CObject* dispatchObjectType (const Object& object);
     void addObjectToRenderOrder (const Object& object);
+    void releaseLayerResources (const Object& object);
 
     std::unique_ptr<Scripting::ScriptEngine> m_scriptEngine;
     std::unique_ptr<Camera> m_camera;
@@ -63,6 +88,9 @@ private:
     std::map<int, CObject*> m_objects = {};
     std::vector<CObject*> m_objectsByRenderOrder = {};
     std::vector<DynamicValue*> m_scriptedValues = {};
+    /** The data behind the layers created by scripts */
+    std::map<int, ObjectUniquePtr> m_scriptLayers = {};
+    int m_nextScriptLayerId = 0x40000000;
     glm::vec2 m_mousePosition = {};
     glm::vec2 m_mousePositionLast = {};
     glm::vec2 m_mousePositionNormalized = {};

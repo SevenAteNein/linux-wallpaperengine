@@ -8,9 +8,12 @@
 #include "ScriptableObject.h"
 #include "WallpaperEngine/Audio/AudioContext.h"
 #include "WallpaperEngine/Audio/Drivers/Recorders/PlaybackRecorder.h"
+#include "WallpaperEngine/Data/Model/Project.h"
+#include "WallpaperEngine/Data/Model/Property.h"
 #include "WallpaperEngine/Data/Utils/ScopeGuard.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/CObject.h"
+#include "WallpaperEngine/Render/Objects/CImage.h"
 #include "WallpaperEngine/Render/Objects/CSound.h"
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
 #include "WallpaperEngine/Scripting/Builtins.generated.h"
@@ -83,7 +86,7 @@ JSModuleDef* scriptengine_module_loader (JSContext* ctx, const char* module, voi
     return it->second->getDefinition ();
 }
 
-JSValue ScriptEngine::dynamicToJs (DynamicValue& value) const {
+JSValue ScriptEngine::dynamicToJs (DynamicValue& value, bool copy) const {
     switch (value.getType ()) {
 	case DynamicValue::Null:
 	    return JS_NULL;
@@ -96,17 +99,17 @@ JSValue ScriptEngine::dynamicToJs (DynamicValue& value) const {
 	case DynamicValue::Boolean:
 	    return JS_NewBool (this->m_context, value.getBool ());
 	case DynamicValue::Vec2:
-	    return this->m_adapters.vec2->instantiate (value);
+	    return copy ? this->m_adapters.vec2->instantiate (value, true) : this->m_adapters.vec2->instantiate (value);
 	case DynamicValue::Vec3:
-	    return this->m_adapters.vec3->instantiate (value);
+	    return copy ? this->m_adapters.vec3->instantiate (value, true) : this->m_adapters.vec3->instantiate (value);
 	case DynamicValue::Vec4:
-	    return this->m_adapters.vec4->instantiate (value);
+	    return copy ? this->m_adapters.vec4->instantiate (value, true) : this->m_adapters.vec4->instantiate (value);
 	default:
 	    return JS_UNDEFINED;
     }
 }
 
-static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source) {
+void ScriptEngine::jsToDynamic (JSContext* ctx, JSValueConst val, DynamicValue& source) {
     if (JS_IsException (val)) {
 	return;
     }
@@ -114,8 +117,8 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
     // scalar types returned directly
     int tag = JS_VALUE_GET_TAG (val);
 
+    // functions that do not return anything leave the value alone
     if (tag == JS_TAG_UNDEFINED || tag == JS_TAG_UNINITIALIZED || tag == JS_TAG_NULL) {
-	source.update (DynamicValue::UpdateSource::Script);
 	return;
     }
 
@@ -126,6 +129,7 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
 
     if (tag == JS_TAG_BOOL) {
 	source.update (static_cast<bool> (JS_VALUE_GET_BOOL (val)), DynamicValue::UpdateSource::Script);
+	return;
     }
 
     if (JS_TAG_IS_FLOAT64 (tag)) {
@@ -154,7 +158,8 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
 	});
 
 	if (!JS_IsNumber (x) || !JS_IsNumber (y)) {
-	    sLog.exception ("Vector's x and y components must be numbers");
+	    sLog.error ("Vector's x and y components must be numbers");
+	    return;
 	}
 
 	double xVal = 0.0f, yVal = 0.0f, zVal = 0.0f, wVal = 0.0f;
@@ -205,6 +210,8 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
 	sLog.exception ("ScriptEngine: Failed to create JS context");
     }
 
+    JS_SetContextOpaque (this->m_context, this);
+
     this->m_globalThis = JS_GetGlobalObject (this->m_context);
 
     this->m_adapters = {
@@ -254,14 +261,10 @@ ScriptEngine::~ScriptEngine () {
 
     for (const auto& module : this->m_scriptModules | std::views::values) {
 	JS_FreeValue (this->m_context, module.module);
+	JS_FreeValue (this->m_context, module.layer);
     }
 
     JS_FreeValue (this->m_context, this->m_globalThis);
-
-    this->m_adapters.vec4.reset ();
-    this->m_adapters.vec3.reset ();
-    this->m_adapters.vec2.reset ();
-    this->m_adapters.object.reset ();
 
     this->m_consoleObject.reset ();
     this->m_engineObject.reset ();
@@ -277,6 +280,12 @@ ScriptEngine::~ScriptEngine () {
     if (this->m_runtime) {
 	JS_FreeRuntime (this->m_runtime);
     }
+
+    // finalizers use the adapters, so these can only go away once all the objects did
+    this->m_adapters.vec4.reset ();
+    this->m_adapters.vec3.reset ();
+    this->m_adapters.vec2.reset ();
+    this->m_adapters.object.reset ();
 }
 
 /// Helper to check for and log JS exceptions
@@ -291,6 +300,8 @@ static void logJSException (JSContext* ctx, const char* context) {
     }
     JS_FreeValue (ctx, exc);
 }
+
+void ScriptEngine::logException (const char* context) { logJSException (this->m_context, context); }
 
 void ScriptEngine::installBuiltins () {
     if (this->m_builtinsInstalled || !this->m_context) {
@@ -554,7 +565,11 @@ void ScriptEngine::destroyLayer (ScriptLayerHandle handle) {
 }
 
 JSValue ScriptEngine::call (JSValue module, int argc, JSValue argv[], const char* name) {
-    // check if there's an update method and run it
+    // the module might have failed to load
+    if (!JS_IsObject (module)) {
+	return JS_UNDEFINED;
+    }
+
     JSValue function = JS_GetPropertyStr (this->m_context, module, name);
     ScopeGuard guard ([&] () { JS_FreeValue (this->m_context, function); });
 
@@ -578,64 +593,193 @@ void ScriptEngine::queueScript (const std::string& key, DynamicValue& currentVal
 	return;
     }
 
-    // load the script and store it
-    JSValue module = JS_Eval (this->m_context, source->c_str (), source->size (), key.c_str (), JS_EVAL_TYPE_MODULE);
+    // other objects might not exist yet, so the script has to wait until the scene is complete
+    this->m_scriptModules.emplace (key, LoadedModule { .value = currentValue, .objectId = object.getId () });
+    this->m_modulesPending = true;
+}
 
-    auto inserted = this->m_scriptModules.emplace (
-	key,
-	LoadedModule {
-	    .value = currentValue,
-	    .module = module,
+JSValue ScriptEngine::call (LoadedModule& module, int argc, JSValueConst argv[], const char* name) {
+    this->m_runningModule = &module;
+    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisLayer", JS_DupValue (this->m_context, module.layer));
+
+    JSValue result = this->call (module.module, argc, argv, name);
+
+    if (!JS_IsException (result)) {
+	return result;
+    }
+
+    JSValue exception = JS_GetException (this->m_context);
+    const char* message = JS_ToCString (this->m_context, exception);
+    const std::string error = std::string (name) + ": " + (message == nullptr ? "unknown error" : message);
+
+    if (error != module.lastError) {
+	module.lastError = error;
+
+	JSValue stack
+	    = JS_IsObject (exception) ? JS_GetPropertyStr (this->m_context, exception, "stack") : JS_UNDEFINED;
+	const char* trace = JS_IsString (stack) ? JS_ToCString (this->m_context, stack) : nullptr;
+
+	sLog.error (
+	    "Script error in object ", module.objectId, ", ", error, trace == nullptr ? "" : "\n",
+	    trace == nullptr ? "" : trace
+	);
+
+	JS_FreeCString (this->m_context, trace);
+	JS_FreeValue (this->m_context, stack);
+    }
+
+    JS_FreeCString (this->m_context, message);
+    JS_FreeValue (this->m_context, exception);
+
+    return JS_UNDEFINED;
+}
+
+void ScriptEngine::callWithValue (LoadedModule& module, const char* name) {
+    JSValue args[] = { this->dynamicToJs (module.value, true) };
+    JSValue result = this->call (module, 1, args, name);
+
+    jsToDynamic (this->m_context, result, module.value);
+
+    JS_FreeValue (this->m_context, result);
+    JS_FreeValue (this->m_context, args[0]);
+}
+
+void ScriptEngine::loadModules () {
+    if (!this->m_modulesPending) {
+	return;
+    }
+
+    this->m_modulesPending = false;
+
+    std::vector<LoadedModule*> loaded;
+
+    for (auto& [key, module] : this->m_scriptModules) {
+	if (module.loaded) {
+	    continue;
 	}
-    );
 
-    if (!inserted.second) {
+	module.loaded = true;
+
+	// objects that failed to load are not part of the scene
+	auto* object
+	    = dynamic_cast<ScriptableObject*> (const_cast<CObject*> (this->m_scene.getObject (module.objectId)));
+	const auto source = module.value.getScriptSource ();
+
+	if (object == nullptr || !source.has_value ()) {
+	    continue;
+	}
+
+	module.layer = this->m_adapters.object->instantiate (*object);
+
+	this->m_runningModule = &module;
+	JS_SetPropertyStr (
+	    this->m_context, this->m_globalThis, "thisLayer", JS_DupValue (this->m_context, module.layer)
+	);
+
+	JSValue compiled = JS_Eval (
+	    this->m_context, source->c_str (), source->size (), key.c_str (),
+	    JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY
+	);
+
+	if (JS_IsException (compiled)) {
+	    logJSException (this->m_context, key.c_str ());
+	    continue;
+	}
+
+	// evaluating gives a promise back, the functions are in the module's namespace
+	auto* definition = static_cast<JSModuleDef*> (JS_VALUE_GET_PTR (compiled));
+	JSValue promise = JS_EvalFunction (this->m_context, compiled);
+
+	if (JS_IsException (promise)) {
+	    logJSException (this->m_context, key.c_str ());
+	    continue;
+	}
+
+	if (JS_PromiseState (this->m_context, promise) == JS_PROMISE_REJECTED) {
+	    JS_Throw (this->m_context, JS_PromiseResult (this->m_context, promise));
+	    logJSException (this->m_context, key.c_str ());
+	    JS_FreeValue (this->m_context, promise);
+	    continue;
+	}
+
+	JS_FreeValue (this->m_context, promise);
+	module.module = JS_GetModuleNamespace (this->m_context, definition);
+	loaded.push_back (&module);
+    }
+
+    for (auto* module : loaded) {
+	this->callWithValue (*module, "init");
+    }
+
+    if (loaded.empty ()) {
 	return;
     }
 
-    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisLayer", this->m_adapters.object->instantiate (object));
+    // scripts get the value of all the properties once
+    JSValue properties = JS_NewObject (this->m_context);
 
-    // script properties do not need update as they're connected directly to the source data
-    this->m_runningModule = &inserted.first->second;
+    for (const auto& [name, property] : this->m_scene.getScene ().project.properties) {
+	if (property != nullptr && property->getType () != DynamicValue::Null) {
+	    JS_SetPropertyStr (this->m_context, properties, name.c_str (), this->dynamicToJs (*property, true));
+	}
+    }
 
-    // check if there's an update method and run it
-    JSValue args[] = { this->dynamicToJs (currentValue) };
-    JSValue result = this->call (module, 1, args, "update");
+    for (auto* module : loaded) {
+	JSValue args[] = { properties };
+	JS_FreeValue (this->m_context, this->call (*module, 1, args, "applyUserProperties"));
+    }
 
-    ScopeGuard guard2 ([this, args, result] () {
-	JS_FreeValue (this->m_context, result);
-	JS_FreeValue (this->m_context, args[0]);
-    });
+    JS_FreeValue (this->m_context, properties);
+}
 
-    if (JS_IsException (result)) {
+void ScriptEngine::notifyClicks () {
+    const bool wasDown = this->m_mouseLeftDown;
+
+    this->m_mouseLeftDown = this->m_scene.isMouseLeftDown ();
+
+    if (wasDown == this->m_mouseLeftDown) {
 	return;
     }
 
-    jsToDynamicValue (this->m_context, result, currentValue);
+    const glm::vec2 position = this->m_scene.getMouseScenePosition ();
+    DynamicValue world (glm::vec3 (position, 0.0f));
+
+    for (auto& module : this->m_scriptModules | std::views::values) {
+	const auto* object = this->m_scene.getObject (module.objectId);
+
+	if (object == nullptr || !object->is<Objects::CImage> ()
+	    || !object->as<Objects::CImage> ()->getImage ().visible->value->getBool ()
+	    || !object->as<Objects::CImage> ()->containsPoint (position)) {
+	    continue;
+	}
+
+	JSValue event = JS_NewObject (this->m_context);
+	JS_SetPropertyStr (this->m_context, event, "worldPosition", this->m_adapters.vec3->instantiate (world, true));
+	JSValue args[] = { event };
+
+	if (this->m_mouseLeftDown) {
+	    JS_FreeValue (this->m_context, this->call (module, 1, args, "cursorDown"));
+	    JS_FreeValue (this->m_context, this->call (module, 1, args, "cursorClick"));
+	} else {
+	    JS_FreeValue (this->m_context, this->call (module, 1, args, "cursorUp"));
+	}
+
+	JS_FreeValue (this->m_context, event);
+    }
 }
 
 void ScriptEngine::tick () {
+    this->loadModules ();
+
     // run intervals
     this->m_engineObject->tick ();
 
     // run any pending notifications
+    this->notifyClicks ();
 
     // run all update methods
     for (auto& module : this->m_scriptModules | std::views::values) {
-	this->m_runningModule = &module;
-
-	JSValue args[] = { this->dynamicToJs (module.value) };
-	JSValue result = this->call (module.module, 1, args, "update");
-	ScopeGuard guard ([result, args, this] () {
-	    JS_FreeValue (this->m_context, result);
-	    JS_FreeValue (this->m_context, args[0]);
-	});
-
-	if (JS_IsException (result)) {
-	    continue;
-	}
-
-	jsToDynamicValue (this->m_context, result, module.value);
+	this->callWithValue (module, "update");
     }
 }
 
@@ -684,10 +828,10 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
 
     for (auto& module : this->m_scriptModules | std::views::values) {
 	// call all methods
-	JSValue result1 = this->call (module.module, 1, propertiesArgs, "mediaPropertiesChanged");
-	JSValue result2 = this->call (module.module, 1, playbackArgs, "mediaPlaybackChanged");
-	JSValue result3 = this->call (module.module, 1, mediaTimelineArgs, "mediaTimelineChanged");
-	JSValue result4 = this->call (module.module, 1, mediaThumbnailArgs, "mediaThumbnailChanged");
+	JSValue result1 = this->call (module, 1, propertiesArgs, "mediaPropertiesChanged");
+	JSValue result2 = this->call (module, 1, playbackArgs, "mediaPlaybackChanged");
+	JSValue result3 = this->call (module, 1, mediaTimelineArgs, "mediaTimelineChanged");
+	JSValue result4 = this->call (module, 1, mediaThumbnailArgs, "mediaThumbnailChanged");
 
 	JS_FreeValue (ctx, result1);
 	JS_FreeValue (ctx, result2);

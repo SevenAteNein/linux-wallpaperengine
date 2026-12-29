@@ -425,6 +425,100 @@ const glm::vec2* CScene::getParallaxDisplacement () const { return &this->m_para
 
 const std::vector<CObject*>& CScene::getObjectsByRenderOrder () const { return this->m_objectsByRenderOrder; }
 
+glm::vec2 CScene::getMouseScenePosition () const {
+    return this->m_mousePositionNormalized
+	* glm::vec2 (static_cast<float> (this->getWidth ()), static_cast<float> (this->getHeight ()));
+}
+
+bool CScene::isMouseLeftDown () const {
+    return this->getContext ().getInputContext ().getMouseInput ().leftClick () == Input::MouseClickStatus::Clicked;
+}
+
+CObject* CScene::createLayer (JSON config, int index) {
+    const int id = this->m_nextScriptLayerId++;
+
+    config["id"] = id;
+
+    if (!config.contains ("name")) {
+	config["name"] = "";
+    }
+
+    auto data = ObjectParser::parse (config, this->getScene ().project);
+
+    // the object keeps references to the data
+    const auto& object = *this->m_scriptLayers.emplace (id, std::move (data)).first->second;
+    CObject* result = nullptr;
+
+    try {
+	result = this->createObject (object);
+    } catch (const std::exception& e) {
+	sLog.error ("Failed to create layer ", object.name, ": ", e.what ());
+    }
+
+    if (result == nullptr) {
+	this->releaseLayerResources (object);
+	this->m_scriptLayers.erase (id);
+	return nullptr;
+    }
+
+    // bloom applies to everything, so it has to stay last
+    int last = static_cast<int> (this->m_objectsByRenderOrder.size ());
+
+    if (this->m_bloomObject != nullptr && last > 0) {
+	last--;
+    }
+
+    if (index < 0 || index > last) {
+	index = last;
+    }
+
+    this->m_objectsByRenderOrder.insert (this->m_objectsByRenderOrder.begin () + index, result);
+
+    return result;
+}
+
+bool CScene::destroyLayer (int id) {
+    const auto data = this->m_scriptLayers.find (id);
+    const auto object = this->m_objects.find (id);
+
+    if (data == this->m_scriptLayers.end () || object == this->m_objects.end ()) {
+	return false;
+    }
+
+    std::erase (this->m_objectsByRenderOrder, object->second);
+    delete object->second;
+    this->m_objects.erase (object);
+
+    this->releaseLayerResources (*data->second);
+    this->m_scriptLayers.erase (data);
+
+    return true;
+}
+
+void CScene::releaseLayerResources (const Object& object) {
+    if (!object.is<Image> ()) {
+	return;
+    }
+
+    this->remove ("_rt_imageLayerComposite_" + std::to_string (object.id) + "_a");
+    this->remove ("_rt_imageLayerComposite_" + std::to_string (object.id) + "_b");
+
+    for (const auto& pass : object.as<Image> ()->model->material->passes) {
+	for (const auto& texture : pass->textures | std::views::values) {
+	    this->getContext ().releaseTexture (texture);
+	}
+    }
+}
+
+int CScene::getLayerIndex (int id) const {
+    const auto it
+	= std::ranges::find_if (this->m_objectsByRenderOrder, [id] (const auto* cur) { return cur->getId () == id; });
+
+    return it == this->m_objectsByRenderOrder.end ()
+	? -1
+	: static_cast<int> (std::distance (this->m_objectsByRenderOrder.begin (), it));
+}
+
 const CObject* CScene::getObject (int id) const {
     const auto object = this->m_objects.find (id);
     return object == this->m_objects.end () ? nullptr : object->second;

@@ -46,7 +46,14 @@ class ScriptEngine {
 public:
     struct LoadedModule {
 	DynamicValue& value;
-	JSValue module;
+	/** The module's exports */
+	JSValue module = JS_UNDEFINED;
+	/** What the script sees as thisLayer */
+	JSValue layer = JS_UNDEFINED;
+	int objectId = -1;
+	bool loaded = false;
+	/** Last error reported, the same one is most likely to happen again on the next frame */
+	std::string lastError = {};
     };
     struct JSObjectAdapters {
 	std::unique_ptr<Adapters::VectorAdapter<4>> vec4;
@@ -64,7 +71,13 @@ public:
     JSContext* getContext () const { return m_context; }
     JSValue getGlobalThis () const { return m_globalThis; }
     LoadedModule* getRunningModule () const { return m_runningModule; }
-    JSValue dynamicToJs (DynamicValue& value) const;
+    /**
+     * @param copy Vectors keep a reference to the value by default, use true if they might outlive it
+     */
+    JSValue dynamicToJs (DynamicValue& value, bool copy = false) const;
+    static void jsToDynamic (JSContext* ctx, JSValueConst val, DynamicValue& target);
+    /** Logs and clears the pending javascript exception */
+    void logException (const char* context);
 
     /**
      * Evaluate a WallpaperEngine script's update() function.
@@ -140,6 +153,14 @@ public:
 
 private:
     JSValue call (JSValue module, int argc, JSValueConst argv[], const char* name);
+    /** Calls one of the script's functions, keeps track of the running module and reports errors */
+    JSValue call (LoadedModule& module, int argc, JSValueConst argv[], const char* name);
+    /** Calls one of the script's functions and updates its value with the result */
+    void callWithValue (LoadedModule& module, const char* name);
+    /** Runs the scripts that were not loaded yet */
+    void loadModules ();
+    /** Lets the scripts know about clicks on their layers */
+    void notifyClicks ();
 
     void installBuiltins ();
 
@@ -162,6 +183,8 @@ private:
     std::map<std::string, LoadedModule> m_scriptModules = {};
 
     LoadedModule* m_runningModule = nullptr;
+    bool m_modulesPending = false;
+    bool m_mouseLeftDown = false;
 
     ScriptLayerHandle m_nextLayerId = 1;
     bool m_layerRegistryReady = false;
