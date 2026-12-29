@@ -19,6 +19,7 @@ public:
     JSValue instantiate ();
 
     void free (uint32_t vectorId);
+    [[nodiscard]] JSValue getPrototype () const { return m_prototype; }
 
 private:
     JSValue m_prototype;
